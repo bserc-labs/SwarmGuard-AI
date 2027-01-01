@@ -385,7 +385,7 @@ def metrics_endpoint(request: Request):
     token = get_settings().METRICS_TOKEN
     if token:
         presented = request.headers.get("authorization", "")
-        if not hmac.compare_digest(presented.encode("utf-8"), f"Bearer {token}".encode("utf-8")):
+        if not hmac.compare_digest(presented.encode(), f"Bearer {token}".encode()):
             return JSONResponse(status_code=401, content={"error": "HTTP Exception", "detail": "Not authenticated"})
     body, content_type = metrics.render()
     return Response(content=body, media_type=content_type)
