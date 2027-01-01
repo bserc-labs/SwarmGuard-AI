@@ -114,6 +114,59 @@ graph LR
 
 ---
 
+### Architecture diagram and trust boundaries
+
+The Mermaid source below is the text-based architecture diagram for this document. It uses the service and component names documented above and groups them by the trust boundaries described in this document: external clients and telemetry sources, the API & Gateway Layer, the Intelligence & Processing Layer, and the Data & Storage Layer.
+
+```mermaid
+flowchart LR
+    subgraph External["Trust boundary: external"]
+        SRC[Drone Telemetry Source]
+        UI[React 19 SPA]
+    end
+
+    subgraph Gateway["Trust boundary: API & Gateway Layer"]
+        NGINX[Nginx Reverse Proxy & OWASP Headers]
+        LIMITER[slowapi Rate Limiter]
+        AUTH[JWT + 4-Tier RBAC]
+    end
+
+    subgraph Processing["Trust boundary: Intelligence & Processing Layer"]
+        FASTAPI[FastAPI Service]
+        KALMAN[3D Kalman Filter]
+        FUSION[Multi-Sensor Fusion Engine]
+        ML[Trained ML .joblib Models]
+        SHAP[TreeSHAP Explainer]
+        GEOFENCE[Ray-Casting Geofence Engine]
+        KILLCHAIN[Autonomous Kill-Chain Rules Engine]
+    end
+
+    subgraph Data["Trust boundary: Data & Storage Layer"]
+        DB[(PostgreSQL / SQLite)]
+        REDIS[(Redis Pub/Sub)]
+    end
+
+    SRC -->|JSON Stream every 1.5s| FASTAPI
+    UI <--> NGINX
+    NGINX --> LIMITER
+    LIMITER --> AUTH
+    AUTH --> FASTAPI
+    FASTAPI --> KALMAN
+    FASTAPI --> FUSION
+    FASTAPI --> ML
+    FASTAPI --> SHAP
+    FASTAPI --> GEOFENCE
+    FASTAPI --> KILLCHAIN
+    FASTAPI --> DB
+    FASTAPI <--> REDIS
+```
+
+### Updating this diagram
+
+Update the Mermaid source in this file (`docs/ARCHITECTURE.md`) in the same change whenever a service or component is added, renamed, or removed, or whenever a data flow or trust boundary changes. Keep the node labels consistent with the names used in the prose of this document, and check that the diagram still renders on GitHub before merging. Never add deployment secrets, private hosts, internal addresses, or other environment-specific details to the diagram; describe services and flows only at the level documented here.
+
+---
+
 ## 3. Core Processing Pipeline
 
 ### 3.1 Telemetry Ingestion & Filtering
