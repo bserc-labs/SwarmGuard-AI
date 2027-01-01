@@ -1,3 +1,4 @@
+import asyncio
 from datetime import UTC, datetime
 
 import shap
@@ -74,7 +75,7 @@ async def explain_anomaly(request: ExplanationRequest):
         for item in request.telemetry_history
     ]
 
-    result = explanation_service.explain_prediction(history_dicts)
+    result = await asyncio.to_thread(explanation_service.explain_prediction, history_dicts)
 
     # A window the model cannot be asked about is the caller's to fix, not a
     # server fault: too few packets, or timestamps that do not advance.
