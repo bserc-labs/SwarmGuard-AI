@@ -279,7 +279,7 @@ def get_telemetry_history(
 @router.get("/{drone_id}")
 def get_drone_telemetry(
     drone_id: str,
-    limit: int = 100,
+    limit: int = Query(100, ge=1, le=500),
     db: Session = Depends(get_db),
     tenant: TenantContext = Depends(require_permission(Permissions.TELEMETRY_READ)),
 ):

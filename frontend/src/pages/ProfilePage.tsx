@@ -7,7 +7,7 @@
  */
 
 import { useState, type FormEvent } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { api } from "@/services/api";
 import { Icon } from "@/components/ui/Icon";
@@ -30,8 +30,7 @@ import { useAuth } from "@/hooks/useAuth";
 const MIN_PASSWORD_LENGTH = 12;
 
 export default function ProfilePage() {
-  const queryClient = useQueryClient();
-  const { user, isLoading, logout } = useAuth();
+  const { user, isLoading, logout, updateUser } = useAuth();
 
   const [email, setEmail] = useState("");
   const [emailTouched, setEmailTouched] = useState(false);
@@ -43,10 +42,10 @@ export default function ProfilePage() {
 
   const updateEmail = useMutation({
     mutationFn: (value: string) => api.updateMe({ email: value }),
-    onSuccess: () => {
+    onSuccess: (updated) => {
       toast.success("Email updated");
       setEmailTouched(false);
-      queryClient.invalidateQueries({ queryKey: ["me"] });
+      updateUser(updated);
     },
     onError: (error: unknown) =>
       toast.error(error instanceof Error ? error.message : "Could not update your email."),

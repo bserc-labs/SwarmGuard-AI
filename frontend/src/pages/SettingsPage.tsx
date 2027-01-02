@@ -292,9 +292,9 @@ export default function SettingsPage() {
             <p className="mt-3 flex items-start gap-2 rounded-control border border-line bg-surface-overlay px-2.5 py-2 text-[11px] leading-relaxed text-content-muted">
               <Icon name="info" size={13} className="mt-0.5 shrink-0 text-content-dim" />
               <span>
-                These preferences are persisted for your organization. No webhook dispatcher or
-                notification service is configured on this backend, so the last two have no effect
-                yet.
+                These four preferences are persisted for your organization, but polling cadence,
+                alert audio, browser notifications, and outbound webhooks are not wired up yet and
+                have no effect on console or backend behaviour.
               </span>
             </p>
           </PanelBody>

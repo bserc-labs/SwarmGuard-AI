@@ -207,6 +207,8 @@ class IncidentEngine:
                 organization_id=organization_id,
                 thresholds=thresholds,
                 evidence=explanation,
+                detector_severity=prediction.get("severity"),
+                anomaly_score=anomaly_score,
             )
             return DetectionOutcome(incident=escalated, created=False)
 
@@ -304,6 +306,8 @@ class IncidentEngine:
         organization_id: int | None = None,
         thresholds=None,
         evidence: dict[str, Any] | None = None,
+        detector_severity: str | None = None,
+        anomaly_score: float | None = None,
     ) -> Incident | None:
         """
         Updates the threat score and updated_at timestamp of an ongoing incident
@@ -351,33 +355,56 @@ class IncidentEngine:
             # Escalate threat score if the new one is higher
             if threat_score > incident.threat_score:
                 incident.threat_score = threat_score
+                if anomaly_score is not None:
+                    incident.anomaly_score = anomaly_score
+                # Re-evaluate severity against both detector judgement and this
+                # organization's bands, and never downgrade: an ongoing event
+                # getting quieter on paper while still open would misrepresent it.
+                new_severity = self._merge_severity(
+                    detector_severity,
+                    alert_service.generate_alert_severity(threat_score, thresholds),
+                )
+                incident.severity = self._merge_severity(incident.severity, new_severity)
                 # The label follows the worst reading seen so far. A jamming
                 # event that decays into a bare altitude violation should stay
                 # filed as jamming, not be relabelled by its own aftermath.
                 if attack_type and attack_type != incident.attack_type:
                     incident.attack_type = attack_type
                     # Relabelling without re-evidencing leaves a record whose
-                    # attack_type and attribution disagree -- an incident headed
-                    # GPS_SPOOFING while its stored evidence is a geofence
-                    # breach, because the first detector to fire wrote the
-                    # evidence and a later one overwrote only the label. That
-                    # was invisible while one detector could raise incidents and
-                    # became reachable as soon as a second could.
+                    # attack_type, summary, recommendation, and attribution
+                    # disagree across detectors.
                     if evidence is not None:
                         incident.shap_values = evidence.get("ranked_features") or []
                         summary = evidence.get("summary") or {}
+                        metadata = evidence.get("metadata") or {}
+                        recommendation = recommendation_service.generate_recommendation(attack_type, summary)
+                        incident.recommended_action = recommendation
+                        incident.model_version = metadata.get("model_version", "v1.0")
+                        incident.feature_version = metadata.get("feature_engineering_version", "v1.0")
                         if summary:
                             incident.explanation = str(summary)
-                # Re-evaluate severity against this organization's bands, and
-                # never downgrade: the incident already reached the higher
-                # severity, and an ongoing event getting quieter on paper while
-                # it is still open would misrepresent it.
-                incident.severity = self._merge_severity(
-                    incident.severity,
-                    alert_service.generate_alert_severity(threat_score, thresholds),
+                            incident.explanation_summary = {
+                                "primary_cause": summary.get("Primary Cause", ""),
+                                "secondary_cause": summary.get("Secondary Cause", ""),
+                                "supporting_indicators": summary.get("Supporting Indicators", "").split(", "),
+                                "recommended_action": recommendation,
+                                "model_version": incident.model_version,
+                                "explanation_strength": metadata.get("explanation_confidence_percent", 0.0),
+                                "severity_source": (
+                                    "detector" if incident.severity == detector_severity else thresholds.source
+                                ),
+                            }
+                # Re-evaluate priority using the real open-incident count.
+                repeat_query = db.query(Incident).filter(
+                    Incident.drone_id == drone_id,
+                    Incident.status.in_(["NEW", "OPEN"]),
                 )
-                # Re-evaluate priority
-                incident.priority = priority_service.calculate_priority(incident.threat_score, incident.anomaly_score, 1)
+                if organization_id is not None:
+                    repeat_query = repeat_query.filter(Incident.organization_id == organization_id)
+                repeat_count = repeat_query.count()
+                incident.priority = priority_service.calculate_priority(
+                    incident.threat_score, incident.anomaly_score, repeat_count
+                )
 
             incident.updated_at = datetime.now(UTC)
 

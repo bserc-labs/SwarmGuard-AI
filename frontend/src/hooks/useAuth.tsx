@@ -35,6 +35,7 @@ interface AuthContextValue {
   isLoading: boolean;
   login: (username: string, password: string) => Promise<void>;
   logout: () => void;
+  updateUser: (next: UserInfo) => void;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -107,6 +108,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     window.location.assign("/login");
   }, [queryClient]);
 
+  const updateUser = useCallback((next: UserInfo) => {
+    setUser(next);
+    setRole(next.role);
+  }, []);
+
   const value = useMemo<AuthContextValue>(
     () => ({
       user,
@@ -116,8 +122,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       isLoading,
       login,
       logout,
+      updateUser,
     }),
-    [user, token, role, isLoading, login, logout],
+    [user, token, role, isLoading, login, logout, updateUser],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

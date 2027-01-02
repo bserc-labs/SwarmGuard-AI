@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { RouterProvider } from "@tanstack/react-router";
 import { Toaster } from "sonner";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { AuthProvider } from "./hooks/useAuth";
 import { ApiError } from "./services/api";
 import { router } from "./router";
@@ -24,23 +25,25 @@ const queryClient = new QueryClient({
 
 export default function App() {
   return (
-    <QueryClientProvider client={queryClient}>
-      <AuthProvider>
-        <RouterProvider router={router} />
-        <Toaster
-          position="bottom-right"
-          theme="dark"
-          closeButton
-          toastOptions={{
-            style: {
-              background: "var(--color-surface-overlay)",
-              border: "1px solid var(--color-line-strong)",
-              color: "var(--color-content)",
-              fontSize: "13px",
-            },
-          }}
-        />
-      </AuthProvider>
-    </QueryClientProvider>
+    <ErrorBoundary>
+      <QueryClientProvider client={queryClient}>
+        <AuthProvider>
+          <RouterProvider router={router} />
+          <Toaster
+            position="bottom-right"
+            theme="dark"
+            closeButton
+            toastOptions={{
+              style: {
+                background: "var(--color-surface-overlay)",
+                border: "1px solid var(--color-line-strong)",
+                color: "var(--color-content)",
+                fontSize: "13px",
+              },
+            }}
+          />
+        </AuthProvider>
+      </QueryClientProvider>
+    </ErrorBoundary>
   );
 }

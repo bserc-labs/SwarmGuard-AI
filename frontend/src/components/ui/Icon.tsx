@@ -52,7 +52,7 @@ export type IconName =
 const PATHS: Record<IconName, string> = {
   dashboard: "M4 4h7v7H4zM13 4h7v4h-7zM13 10h7v10h-7zM4 13h7v7H4z",
   activity: "M3 12h4l3 8 4-16 3 8h4",
-  drone: "M12 9.5h0M7 7l3 3M17 7l-3 3M7 17l3-3M17 17l-3-3M5 5a2 2 0 100 0M19 5a2 2 0 100 0M5 19a2 2 0 100 0M19 19a2 2 0 100 0M9.5 9.5h5v5h-5z",
+  drone: "M12 9.5h0M7 7l3 3M17 7l-3 3M7 17l3-3M17 17l-3-3M3 5a2 2 0 104 0a2 2 0 10-4 0M17 5a2 2 0 104 0a2 2 0 10-4 0M3 19a2 2 0 104 0a2 2 0 10-4 0M17 19a2 2 0 104 0a2 2 0 10-4 0M9.5 9.5h5v5h-5z",
   shield: "M12 3l7 3v5c0 4.5-3 8.3-7 10-4-1.7-7-5.5-7-10V6z",
   alert: "M12 4l9 16H3zM12 10v4M12 17.5h0",
   settings:
