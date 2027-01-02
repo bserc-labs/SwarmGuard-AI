@@ -131,7 +131,7 @@ backend/models_ml/v2_*/
 # GitHub's 100 MB file limit. It is third-party data (Live GPS Spoofing and
 # Jamming dataset) and belongs in DVC / release assets, not in git history.
 # The training scripts and the resulting registered model are tracked; the
-# inputs are not. See model_train/README for how to obtain the corpus.
+# inputs are not.
 model_train/dataset/
 model_train/uav_venv/
 model_train/reports/
@@ -149,3 +149,9 @@ project_dump*.txt
 *.sqlite
 *.sqlite3
 frontend/lighthouse-report.json
+
+# Type/lint/test caches
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+frontend/tsconfig.tsbuildinfo

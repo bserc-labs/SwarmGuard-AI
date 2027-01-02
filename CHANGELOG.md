@@ -48,7 +48,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A CI job that runs the live security suite.** `test_sprint7_security.py` had
   never executed in CI: with no server listening every test skipped and the job
   stayed green, so auth, RBAC, tenant isolation, audit and rate limiting were
-  reported passing while none of them ran. Under `CI=true` the suite now fails
+  reported passing while none of them ran. Under `REQUIRE_LIVE_SECURITY_SUITE=1` the suite now fails
   rather than skips when it cannot run.
 - `Settings.LOGIN_RATE_LIMIT`, defaulting to the production `5/minute`.
   Configurable so the integration suite — every test of which authenticates —
@@ -60,23 +60,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 
 - `backend/swarmguard.db` untracked. It was a committed SQLite database holding
-  pbkdf2-sha256 hashes for four role-bearing accounts, in every clone and fork,
+  pbkdf2-sha256 hashes for five role-bearing accounts, in every clone and fork,
   for an engine the application refuses to run on. **The blob remains reachable
   in git history** — purging it needs `git-filter-repo`/BFG and a force-push,
   and any password ever reused elsewhere should be rotated.
 
 ### Known gaps
 
-Not addressed here; see `reports/03-PRODUCTION-ROADMAP.md`. No TLS anywhere in
-the stack, no backup or restore story, no metrics or tracing, no container
-resource limits, and no deploy pipeline. `/health` still returns `200` with the
-database down, so the container healthcheck certifies a backend that cannot
-serve a request.
+See `reports/03-PRODUCTION-ROADMAP.md` and `reports/07-PHASE4-EXECUTION-PLAN.md`
+for current status. TLS, backups/restore rehearsal, metrics/readiness, container
+limits, and the deploy pipeline landed in Phases 1–4. Remaining open items:
+rotating the five exposed seed accounts and running the prepared git-history DB
+purge (`scripts/purge-db-history.sh`), issuing fleet certificates to enable
+`DEVICE_MTLS_REQUIRED=true`, and improving ML generalization under LOFO.
 
 ## [0.1.0] — initial
 
 ### Added
 - Initial project structure and documentation.
 - Standard repository files: `README.md`, `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, `LICENSE`.
-- GitHub issue and pull request templates.
+- GitHub pull request template.
 - Base `.gitignore` for Python and Node.js environments.

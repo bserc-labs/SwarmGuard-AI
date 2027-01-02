@@ -1,5 +1,8 @@
 # SwarmGuard AI
 
+[![CI](https://github.com/bserc-labs/SwarmGuard-AI/actions/workflows/ci.yml/badge.svg)](https://github.com/bserc-labs/SwarmGuard-AI/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+
 Real-time anomaly detection for autonomous UAV swarms. SwarmGuard ingests MAVLink
 telemetry, scores it against a model trained on real PX4 flight logs, and raises
 explainable incidents to an operator dashboard.
@@ -228,7 +231,8 @@ isolation.
 Full documentation: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md),
 [`docs/API_REFERENCE.md`](docs/API_REFERENCE.md),
 [`docs/SECURITY.md`](docs/SECURITY.md),
-[`docs/DATABASE_SCHEMA.md`](docs/DATABASE_SCHEMA.md).
+[`docs/DATABASE_SCHEMA.md`](docs/DATABASE_SCHEMA.md),
+[`docs/OPERATIONS.md`](docs/OPERATIONS.md).
 
 ## Tech Stack
 
@@ -279,7 +283,7 @@ Full documentation: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md),
   ingest and detection outcomes, incidents by tier, pool usage, sockets, and the
   supervised loops; `docker compose --profile observability up` adds a Prometheus
   with the first alert rules ([`docs/OPERATIONS.md`](docs/OPERATIONS.md#metrics))
-- **Readiness** — `/ready` probes postgres, Redis and the two supervised background
+- **Readiness** — `/ready` probes postgres, Redis and the three supervised background
   loops and answers 503 when one is down or stalled; the container health check and
   the deploy smoke test use it, `/health` stays a bare liveness answer
 - **Releases** — every push to `main` builds, scans and publishes images tagged
@@ -450,9 +454,8 @@ Ordered by what the measurements say matters:
    cover jamming and Ping DoS.
 4. Widen the kinematic guard: IMU/GNSS cross-checks, geofence-rate limits.
 5. Model drift monitoring and scheduled retraining.
-6. Approval workflow for outbound drone commands (schema exists, UI pending).
-7. Dashboard controls for user administration (the API exists).
-8. Operations before the next milestone: rotate the five seed accounts whose
+6. Dashboard controls for user administration (the API exists).
+7. Operations before the next milestone: rotate the five seed accounts whose
    password hashes are in git history, then purge the committed databases
    with `scripts/purge-db-history.sh` (prepared; the force-push is the owner's
    call). Production and platform status: [`reports/03-PRODUCTION-ROADMAP.md`](reports/03-PRODUCTION-ROADMAP.md).

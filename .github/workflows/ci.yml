@@ -292,8 +292,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          # Full history so the secret scanner can diff across commits.
-          fetch-depth: 0
+          # trivy-action runs scan-type: fs on the working tree; shallow clone is sufficient.
+          fetch-depth: 1
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5

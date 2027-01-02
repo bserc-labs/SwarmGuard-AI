@@ -1,29 +1,25 @@
-# Welcome to your Lovable project
+# SwarmGuard AI — Frontend Console
 
-This project was built with [Lovable](https://lovable.dev).
+React 19 + TypeScript + Vite operations console for SwarmGuard AI.
 
-## Build with Lovable
+## Local Development
 
-Open your project in the [Lovable editor](https://lovable.dev) and keep building.
-
-- **Ship faster**: describe what you want to build and Lovable handles the code.
-- **Stay in sync**: connect the project to GitHub and every change made in Lovable is committed straight to your repository.
-- **Full ownership**: this code is yours. Push to your repository and your changes sync back into Lovable, ready for your next prompt.
-
-## Development
-
-Prefer working locally? You need Node.js and npm — [install with nvm](https://github.com/nvm-sh/nvm#installing-and-updating).
-
-```sh
-git clone <this-repository-url>
-cd <repository-name>
-npm i
+```bash
+npm ci
 npm run dev
 ```
 
-## Built with
+The Vite dev server proxies `/api` to `http://localhost:8000` and `/ws` to
+`ws://localhost:8000` to match nginx's same-origin setup in production.
 
-- TanStack Start
-- TypeScript
-- React
-- Tailwind CSS
+## Checks & Build
+
+```bash
+npm run lint
+npm run typecheck
+npm run test
+npm run build
+```
+
+See the root [README](../README.md) and [Operations Guide](../docs/OPERATIONS.md)
+for full-stack Docker setup, TLS/mTLS configuration, and environment variables.
