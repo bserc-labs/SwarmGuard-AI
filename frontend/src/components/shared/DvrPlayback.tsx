@@ -134,8 +134,8 @@ export function DvrPlayback({
               : "border-line-strong bg-surface-overlay text-content hover:bg-surface-hover",
           )}
         >
-          <Icon name={active ? "pause" : "play"} size={13} />
-          {active ? "Replaying" : "Replay"}
+          <Icon name="clock" size={13} />
+          {active ? "Scrubbing" : "History"}
         </button>
 
         <div className="flex items-center gap-2">

@@ -114,6 +114,15 @@ def change_password(
     # Invalidates every token issued before this moment, including the one used
     # to make this request. Changing a password must end other sessions.
     current_user.token_version = (current_user.token_version or 0) + 1
+    audit_service.log(
+        db=db,
+        actor=current_user.username,
+        action="CHANGE_PASSWORD",
+        organization_id=current_user.organization_id,
+        resource="user",
+        resource_id=str(current_user.id),
+        target=current_user.username,
+    )
     db.commit()
 
     return {

@@ -1,7 +1,8 @@
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 import models
@@ -15,22 +16,22 @@ router = APIRouter(prefix="/geofence", tags=["geofence"])
 
 class GeofenceCreate(BaseModel):
     name: str
-    zone_type: str  # POLYGON, CIRCLE
-    coordinates: Any
-    severity: str = "CRITICAL"
+    zone_type: Literal["POLYGON", "CIRCLE"]
+    coordinates: dict[str, Any] | list[Any]
+    severity: Literal["LOW", "MEDIUM", "HIGH", "CRITICAL"] = "CRITICAL"
     is_active: bool = True
 
+
 class GeofenceResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     id: int
     name: str
     zone_type: str
-    coordinates: Any
+    coordinates: dict[str, Any] | list[Any]
     severity: str
     is_active: bool
     organization_id: int | None = None
-
-    class Config:
-        from_attributes = True
 
 @router.get("/zones", response_model=list[GeofenceResponse])
 def get_zones(
@@ -68,7 +69,7 @@ def create_zone(
         db.refresh(new_zone)
 
         return new_zone
-    except Exception as e:
+    except IntegrityError as e:
         db.rollback()
         logger.error(f"Error creating geofence zone: {e}")
         raise HTTPException(

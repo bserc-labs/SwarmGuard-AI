@@ -91,8 +91,8 @@ export default function LoginPage() {
                 <button
                   type="button"
                   onClick={() => setShowPassword((v) => !v)}
+                  aria-label={showPassword ? "Hide password" : "Show password"}
                   className="absolute right-1 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-control text-content-dim hover:text-content"
-                  tabIndex={-1}
                 >
                   <Icon
                     name={showPassword ? "eye-off" : "eye"}
