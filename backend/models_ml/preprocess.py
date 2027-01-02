@@ -145,12 +145,21 @@ class FeatureEngineer:
         """
         # Seconds between fixes. Zero deltas would make every rate feature
         # infinite, so they are nulled the same way the training pipeline does.
-        if 'created_at' in group.columns:
-            ts = pd.to_datetime(group['created_at'])
-            dt = ts.diff().dt.total_seconds()
+        # Prefer the device sample clock (sample_time_ms) when present so burst
+        # delivery / queueing delay does not distort rate features; fall back to
+        # server arrival time (created_at) when absent or missing.
+        dt_arrival = (
+            pd.to_datetime(group['created_at']).diff().dt.total_seconds()
+            if 'created_at' in group.columns
+            else pd.Series(np.nan, index=group.index, dtype=float)
+        )
+        if 'sample_time_ms' in group.columns:
+            sample_ms = pd.to_numeric(group['sample_time_ms'], errors='coerce')
+            dt_device = sample_ms.diff() / 1000.0
+            dt = dt_device.where(dt_device > 0, np.nan).fillna(dt_arrival)
         else:
-            dt = pd.Series(np.nan, index=group.index)
-        dt = dt.replace(0, np.nan)
+            dt = dt_arrival
+        dt = dt.where(dt > 0, np.nan)
         group['time_delta'] = dt
 
         group['yaw'] = group['heading']

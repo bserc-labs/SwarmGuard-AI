@@ -21,6 +21,7 @@ import {
   EmptyState,
   PermissionDeniedState,
 } from "@/components/ui/DataState";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { Icon } from "@/components/ui/Icon";
 import {
   Button,
@@ -81,6 +82,8 @@ export default function UsersPage() {
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [newRole, setNewRole] = useState<Role>("analyst");
+  const [confirmDisable, setConfirmDisable] = useState<UserInfo | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<UserInfo | null>(null);
 
   const usersQuery = useQuery({
     queryKey: ["users"],
@@ -111,6 +114,40 @@ export default function UsersPage() {
     },
     onError: (error: unknown) =>
       toast.error(error instanceof Error ? error.message : "Could not create the account."),
+  });
+
+  const updateAccount = useMutation({
+    mutationFn: ({
+      userId,
+      payload,
+    }: {
+      userId: number;
+      payload: { role?: Role; is_active?: boolean };
+    }) => api.updateUser(userId, payload),
+    onSuccess: (updated, vars) => {
+      const action =
+        vars.payload.is_active === false
+          ? "disabled"
+          : vars.payload.is_active === true
+            ? "re-enabled"
+            : `updated to ${humanizeEnum(updated.role).toLowerCase()}`;
+      toast.success(`${updated.username} ${action}`);
+      setConfirmDisable(null);
+      queryClient.invalidateQueries({ queryKey: ["users"] });
+    },
+    onError: (error: unknown) =>
+      toast.error(error instanceof Error ? error.message : "Could not update the account."),
+  });
+
+  const removeAccount = useMutation({
+    mutationFn: (account: UserInfo) => api.deleteUser(account.id),
+    onSuccess: (_res, account) => {
+      toast.success(`Deleted ${account.username}`);
+      setConfirmDelete(null);
+      queryClient.invalidateQueries({ queryKey: ["users"] });
+    },
+    onError: (error: unknown) =>
+      toast.error(error instanceof Error ? error.message : "Could not delete the account."),
   });
 
   const problem = useMemo(
@@ -264,67 +301,182 @@ export default function UsersPage() {
                       <tr>
                         <Th>Username</Th>
                         <Th>Role</Th>
+                        <Th>Status</Th>
                         <Th>Email</Th>
                         <Th>Created</Th>
+                        <Th className="text-right">Actions</Th>
                       </tr>
                     </thead>
                     <tbody>
-                      {list.map((account) => (
-                        <tr key={account.id} className="transition-colors hover:bg-surface-overlay">
-                          <Td>
-                            <Mono className="text-content">{account.username}</Mono>
-                            {account.username === user?.username ? (
-                              <span className="ml-2 text-[11px] text-content-dim">you</span>
-                            ) : null}
-                          </Td>
-                          <Td>
-                            <Chip
-                              tone={
-                                account.role === "admin"
-                                  ? "critical"
-                                  : account.role === "observer"
-                                    ? "neutral"
-                                    : "accent"
-                              }
-                            >
-                              {humanizeEnum(account.role)}
-                            </Chip>
-                          </Td>
-                          <Td>
-                            {account.email ? (
-                              <span className="text-[12px] text-content-muted">{account.email}</span>
-                            ) : (
-                              <span className="text-[12px] text-content-dim">Not set</span>
-                            )}
-                          </Td>
-                          <Td>
-                            <span
-                              className="text-[12px] text-content-muted"
-                              title={formatDateTime(account.created_at)}
-                            >
-                              {relativeTime(account.created_at)}
-                            </span>
-                          </Td>
-                        </tr>
-                      ))}
+                      {list.map((account) => {
+                        const isSelf = account.id === user?.id || account.username === user?.username;
+                        const active = account.is_active !== false;
+                        return (
+                          <tr key={account.id} className="transition-colors hover:bg-surface-overlay">
+                            <Td>
+                              <Mono className="text-content">{account.username}</Mono>
+                              {isSelf ? (
+                                <span className="ml-2 text-[11px] text-content-dim">you</span>
+                              ) : null}
+                            </Td>
+                            <Td>
+                              {isSelf ? (
+                                <Chip tone={account.role === "admin" ? "critical" : "accent"}>
+                                  {humanizeEnum(account.role)}
+                                </Chip>
+                              ) : (
+                                <Select
+                                  aria-label={`Role for ${account.username}`}
+                                  value={account.role}
+                                  disabled={updateAccount.isPending}
+                                  onChange={(e) =>
+                                    updateAccount.mutate({
+                                      userId: account.id,
+                                      payload: { role: e.target.value as Role },
+                                    })
+                                  }
+                                  className="h-7 w-32 text-[12px]"
+                                >
+                                  {ROLES.map((r) => (
+                                    <option key={r} value={r}>
+                                      {humanizeEnum(r)}
+                                    </option>
+                                  ))}
+                                </Select>
+                              )}
+                            </Td>
+                            <Td>
+                              <Chip tone={active ? "neutral" : "critical"}>
+                                {active ? "Active" : "Disabled"}
+                              </Chip>
+                            </Td>
+                            <Td>
+                              {account.email ? (
+                                <span className="text-[12px] text-content-muted">{account.email}</span>
+                              ) : (
+                                <span className="text-[12px] text-content-dim">Not set</span>
+                              )}
+                            </Td>
+                            <Td>
+                              <span
+                                className="text-[12px] text-content-muted"
+                                title={formatDateTime(account.created_at)}
+                              >
+                                {relativeTime(account.created_at)}
+                              </span>
+                            </Td>
+                            <Td className="text-right">
+                              {isSelf ? (
+                                <span className="text-[11px] text-content-dim">Use Profile</span>
+                              ) : (
+                                <div className="inline-flex items-center gap-1.5">
+                                  <Button
+                                    size="sm"
+                                    variant="secondary"
+                                    disabled={updateAccount.isPending}
+                                    onClick={() => {
+                                      if (active) {
+                                        setConfirmDisable(account);
+                                      } else {
+                                        updateAccount.mutate({
+                                          userId: account.id,
+                                          payload: { is_active: true },
+                                        });
+                                      }
+                                    }}
+                                  >
+                                    {active ? "Disable" : "Enable"}
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    variant="danger"
+                                    disabled={removeAccount.isPending}
+                                    onClick={() => setConfirmDelete(account)}
+                                  >
+                                    Delete
+                                  </Button>
+                                </div>
+                              )}
+                            </Td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </Table>
                 </div>
 
                 <ul className="divide-y divide-line-subtle md:hidden">
-                  {list.map((account) => (
-                    <li key={account.id} className="flex items-center justify-between gap-2 px-4 py-3">
-                      <div className="min-w-0">
-                        <Mono className="text-[13px] text-content">{account.username}</Mono>
-                        <p className="mt-0.5 text-[11px] text-content-dim">
-                          {account.email ?? "No email"}
-                        </p>
-                      </div>
-                      <Chip tone={account.role === "admin" ? "critical" : "accent"}>
-                        {humanizeEnum(account.role)}
-                      </Chip>
-                    </li>
-                  ))}
+                  {list.map((account) => {
+                    const isSelf = account.id === user?.id || account.username === user?.username;
+                    const active = account.is_active !== false;
+                    return (
+                      <li key={account.id} className="space-y-2 px-4 py-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <Mono className="text-[13px] text-content">{account.username}</Mono>
+                            <p className="mt-0.5 text-[11px] text-content-dim">
+                              {account.email ?? "No email"}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <Chip tone={active ? "neutral" : "critical"}>
+                              {active ? "Active" : "Disabled"}
+                            </Chip>
+                            <Chip tone={account.role === "admin" ? "critical" : "accent"}>
+                              {humanizeEnum(account.role)}
+                            </Chip>
+                          </div>
+                        </div>
+                        {!isSelf ? (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Select
+                              aria-label={`Role for ${account.username}`}
+                              value={account.role}
+                              disabled={updateAccount.isPending}
+                              onChange={(e) =>
+                                updateAccount.mutate({
+                                  userId: account.id,
+                                  payload: { role: e.target.value as Role },
+                                })
+                              }
+                              className="h-7 w-28 text-[12px]"
+                            >
+                              {ROLES.map((r) => (
+                                <option key={r} value={r}>
+                                  {humanizeEnum(r)}
+                                </option>
+                              ))}
+                            </Select>
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              disabled={updateAccount.isPending}
+                              onClick={() => {
+                                if (active) {
+                                  setConfirmDisable(account);
+                                } else {
+                                  updateAccount.mutate({
+                                    userId: account.id,
+                                    payload: { is_active: true },
+                                  });
+                                }
+                              }}
+                            >
+                              {active ? "Disable" : "Enable"}
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="danger"
+                              disabled={removeAccount.isPending}
+                              onClick={() => setConfirmDelete(account)}
+                            >
+                              Delete
+                            </Button>
+                          </div>
+                        ) : null}
+                      </li>
+                    );
+                  })}
                 </ul>
               </>
             )}
@@ -367,6 +519,37 @@ export default function UsersPage() {
           </Table>
         </div>
       </Panel>
+
+      <ConfirmDialog
+        open={confirmDisable !== null}
+        title={confirmDisable ? `Disable ${confirmDisable.username}?` : "Disable account?"}
+        description="Existing sessions are revoked immediately and the user will not be able to sign in until re-enabled. Audit history is preserved."
+        confirmLabel="Disable account"
+        tone="danger"
+        busy={updateAccount.isPending}
+        onCancel={() => setConfirmDisable(null)}
+        onConfirm={() => {
+          if (!confirmDisable) return;
+          updateAccount.mutate({
+            userId: confirmDisable.id,
+            payload: { is_active: false },
+          });
+        }}
+      />
+
+      <ConfirmDialog
+        open={confirmDelete !== null}
+        title={confirmDelete ? `Delete ${confirmDelete.username}?` : "Delete account?"}
+        description="Prefer disabling instead: deleting permanently removes the account record while audit rows continue referencing the username."
+        confirmLabel="Delete permanently"
+        tone="danger"
+        busy={removeAccount.isPending}
+        onCancel={() => setConfirmDelete(null)}
+        onConfirm={() => {
+          if (!confirmDelete) return;
+          removeAccount.mutate(confirmDelete);
+        }}
+      />
     </>
   );
 }

@@ -1,6 +1,6 @@
 from datetime import UTC, datetime
 
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 import models
@@ -40,26 +40,40 @@ class TelemetryService:
         drone = drone_query.first()
 
         if not drone:
-            drone = models.Drone(
-                drone_id=packet.drone_id,
-                status="ACTIVE",
-                last_seen=datetime.now(UTC),
-                organization_id=organization_id,
-            )
-            db.add(drone)
-            if actor is not None and organization_id is not None:
-                audit_service.log(
-                    db=db,
-                    actor=actor,
-                    action="DRONE_FIRST_SEEN",
-                    organization_id=organization_id,
-                    resource="Drone",
-                    resource_id=packet.drone_id,
-                    details=(
-                        f"Drone '{packet.drone_id}' reported telemetry for the first "
-                        f"time in organization {organization_id}."
-                    ),
-                )
+            now = datetime.now(UTC)
+            try:
+                with db.begin_nested():
+                    drone = models.Drone(
+                        drone_id=packet.drone_id,
+                        status="ACTIVE",
+                        last_seen=now,
+                        organization_id=organization_id,
+                    )
+                    db.add(drone)
+                    db.flush()
+                    if actor is not None and organization_id is not None:
+                        audit_service.log(
+                            db=db,
+                            actor=actor,
+                            action="DRONE_FIRST_SEEN",
+                            organization_id=organization_id,
+                            resource="Drone",
+                            resource_id=packet.drone_id,
+                            details=(
+                                f"Drone '{packet.drone_id}' reported telemetry for the first "
+                                f"time in organization {organization_id}."
+                            ),
+                        )
+            except IntegrityError:
+                # A concurrent first packet registered this drone; update it instead.
+                existing_query = db.query(models.Drone).filter(models.Drone.drone_id == packet.drone_id)
+                if organization_id is not None:
+                    existing_query = existing_query.filter(models.Drone.organization_id == organization_id)
+                drone = existing_query.first()
+                if drone is not None:
+                    drone.last_seen = now
+                    if drone.status != "ACTIVE":
+                        drone.status = "ACTIVE"
         else:
             drone.last_seen = datetime.now(UTC)
             if drone.status != "ACTIVE":
