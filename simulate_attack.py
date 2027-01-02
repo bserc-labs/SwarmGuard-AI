@@ -1,47 +1,37 @@
 """Swarm attack simulator -- drives the live demo against a running backend.
 
-Two things this has to get right that the previous version did not:
-
-1. `/telemetry/ingest` is behind `require_permission(TELEMETRY_INGEST)`, so
-   every packet needs an operator bearer token. The old script sent none and
-   took a 401 on every single request.
-2. The device API key is a real secret now. `config.py` rejects any value in
-   KNOWN_PUBLIC_SECRETS, and the string this script used to hardcode
-   ("SWARMGUARD_DRONE_DEFENSE_SECRET_2026") is on that list -- so it could not
-   have matched a running server's key even if auth had passed. It is read
-   from the environment instead.
-
 Usage:
     export SWARMGUARD_USER=admin
     export SWARMGUARD_PASSWORD=...
-    python simulate_attack.py
+    python simulate_attack.py --delay 2 --attack GPS_SPOOFING --once
 
 The device key is taken from DRONE_API_KEY if that is set, and otherwise from
 ./secrets/drone_api_key -- the same file docker-compose.yml mounts into the
 backend -- so under compose there is nothing to copy and nothing to mismatch.
 """
 
+import argparse
 import math
 import os
 import random
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import requests
 
-BASE_URL = os.environ.get("SWARMGUARD_API", "http://localhost:8000")
-API_URL = f"{BASE_URL}/telemetry/ingest"
-LOGIN_URL = f"{BASE_URL}/auth/login"
+# Base coordinates around a defense sector (synthetic demo coordinates)
+BASE_LAT = 34.0522
+BASE_LNG = -118.2437
 
-USERNAME = os.environ.get("SWARMGUARD_USER", "admin")
-PASSWORD = os.environ.get("SWARMGUARD_PASSWORD")
+# Metres per degree of latitude; keeps reported speed consistent with GPS motion.
+DEG_LAT_METERS = 111_320.0
 
 
 def _device_key() -> str | None:
     """DRONE_API_KEY, else the secret file compose mounts into the backend."""
-    from pathlib import Path
-
     value = os.environ.get("DRONE_API_KEY")
     if value:
         return value
@@ -52,130 +42,147 @@ def _device_key() -> str | None:
         return None
 
 
-API_KEY = _device_key()
-
-# Base coordinates around a defense sector (e.g. 34.0522, -118.2437)
-BASE_LAT = 34.0522
-BASE_LNG = -118.2437
-
-# Metres per degree of latitude, and the interval between packets. Used to keep
-# reported speed consistent with actual GPS motion.
-DEG_LAT_METERS = 111_320.0
-TICK_SECONDS = 1.5
-
-# Populated by authenticate(); every worker thread reads it.
-HEADERS: dict[str, str] = {}
-
-
 def _clamp(value: float, low: float, high: float) -> float:
     return max(low, min(high, value))
 
 
-def authenticate() -> dict[str, str]:
-    """Exchange operator credentials for a bearer token.
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Drive synthetic SwarmGuard telemetry and attacks.")
+    parser.add_argument(
+        "--url",
+        default=os.environ.get("SWARMGUARD_API", "http://localhost:8000"),
+        help="Base API URL (e.g. http://localhost:8000 or https://localhost/api).",
+    )
+    parser.add_argument("--drones", type=int, default=12, help="Number of simulated drones (default: 12).")
+    parser.add_argument("--interval", type=float, default=1.5, help="Packet interval in seconds (default: 1.5).")
+    parser.add_argument("--delay", type=float, default=5.0, help="Initial nominal warmup in seconds (default: 5).")
+    parser.add_argument(
+        "--attack-every",
+        type=float,
+        default=20.0,
+        help="Seconds between attack waves (default: 20).",
+    )
+    parser.add_argument("--duration", type=float, default=10.0, help="Attack duration in seconds (default: 10).")
+    parser.add_argument(
+        "--attack",
+        choices=["random", "GPS_SPOOFING", "SIGNAL_JAMMING"],
+        default="random",
+        help="Attack type to inject (default: random).",
+    )
+    parser.add_argument("--once", action="store_true", help="Run a single attack cycle and exit cleanly.")
+    parser.add_argument("--insecure", action="store_true", help="Disable TLS certificate verification (dev only).")
+    parser.add_argument("--ca", help="Path to a CA certificate bundle for TLS verification.")
+    parser.add_argument("--cert", help="Optional mTLS client certificate path.")
+    parser.add_argument("--key", help="Optional mTLS client private key path.")
+    return parser.parse_args(argv)
 
-    Exits rather than continuing on failure: without a token every packet
-    would 401, which previously looked like a working simulator printing
-    warnings rather than a broken one.
-    """
-    if not PASSWORD:
+
+def _tls_options(args: argparse.Namespace) -> tuple[bool | str, tuple[str, str] | None]:
+    verify: bool | str = False if args.insecure else (args.ca if args.ca else True)
+    cert: tuple[str, str] | None = None
+    if args.cert or args.key:
+        if not (args.cert and args.key):
+            sys.exit("Pass both --cert and --key together for mTLS.")
+        cert = (args.cert, args.key)
+    return verify, cert
+
+
+def authenticate(
+    base_url: str,
+    username: str,
+    password: str | None,
+    api_key: str | None,
+    verify: bool | str,
+) -> dict[str, str]:
+    """Exchange operator credentials for a bearer token."""
+    if not password:
         sys.exit("SWARMGUARD_PASSWORD is not set. Export the operator password first.")
-    if not API_KEY:
+    if not api_key:
         sys.exit(
             "No device key: set DRONE_API_KEY, or run scripts/init-secrets.sh so that "
             "./secrets/drone_api_key exists. It must be the value the backend runs with."
         )
 
+    login_url = f"{base_url.rstrip('/')}/auth/login"
     try:
-        # The login route is an OAuth2 password form, not a JSON body.
         resp = requests.post(
-            LOGIN_URL,
-            data={"username": USERNAME, "password": PASSWORD},
+            login_url,
+            data={"username": username, "password": password},
             timeout=10,
+            verify=verify,
         )
-    except requests.RequestException as e:
-        sys.exit(f"Could not reach {LOGIN_URL}: {e}")
+    except requests.RequestException as exc:
+        sys.exit(f"Could not reach {login_url}: {exc}")
 
     if resp.status_code != 200:
-        sys.exit(f"Login failed for '{USERNAME}' [HTTP {resp.status_code}]: {resp.text}")
+        sys.exit(f"Login failed for '{username}' [HTTP {resp.status_code}]: {resp.text}")
 
     token = resp.json().get("access_token")
     if not token:
         sys.exit(f"Login succeeded but returned no access_token: {resp.text}")
 
-    print(f"✅ Authenticated as '{USERNAME}'")
+    print(f"Authenticated as '{username}'")
     return {
         "Content-Type": "application/json",
         "Authorization": f"Bearer {token}",
-        "x-drone-api-key": API_KEY,
+        "x-drone-api-key": api_key,
     }
 
 
 class DroneSimulator:
-    def __init__(self, drone_id: str, offset_x: float, offset_y: float):
+    def __init__(self, drone_id: str, offset_x: float, offset_y: float, interval: float):
         self.drone_id = drone_id
         self.lat = BASE_LAT + offset_x
         self.lng = BASE_LNG + offset_y
-        self.altitude = random.uniform(100.0, 300.0)
+        self.nominal_altitude = random.uniform(120.0, 220.0)
+        self.altitude = self.nominal_altitude
         self.speed = random.uniform(12.0, 25.0)
         self.battery = 100.0
         self.heading = random.uniform(0.0, 360.0)
         self.satellites = random.randint(10, 15)
         self.sequence = 0
+        self.interval = interval
         self.under_attack = False
-        self.attack_type = None
-        # The simulated autopilot's boot clock: monotonic, never wall time,
-        # exactly like MAVLink time_boot_ms.
+        self.attack_type: str | None = None
+        # Simulated autopilot boot clock: monotonic, like MAVLink time_boot_ms.
         self.boot_monotonic = time.monotonic()
 
-    def update_position(self):
+    def update_position(self) -> None:
         self.sequence += 1
-        self.battery = max(10.0, self.battery - 0.05)
+        self.battery = max(10.0, self.battery - random.uniform(0.01, 0.05))
 
         if self.under_attack:
             if self.attack_type == "GPS_SPOOFING":
-                # A spoofer forges the *position*, not the airframe's inertial
-                # sensors. So the reported speed stays plausible -- the
-                # accelerometers still see a drone flying at 15 m/s -- while
-                # the position teleports. That contradiction between GNSS and
-                # airframe is the actual signature, and it is exactly what
-                # KinematicGuard's gps_airframe_speed_mismatch check measures.
-                self.lat += random.choice([-0.05, 0.05])
-                self.lng += random.choice([-0.05, 0.05])
-                self.speed = max(0.0, 15.0 + random.uniform(-1.0, 1.0))
-                self.satellites = random.randint(0, 3)
-                self.heading = (self.heading + random.uniform(-90, 90)) % 360
+                self.lat += random.uniform(-0.05, 0.05)
+                self.lng += random.uniform(-0.05, 0.05)
+                self.speed = 15.0
+                self.satellites = random.randint(1, 3)
             elif self.attack_type == "SIGNAL_JAMMING":
-                # Rapid altitude drop to zero
-                self.altitude = max(0.0, self.altitude - 40.0)
-                self.speed = 0.5
-                self.satellites = random.randint(0, 4)
+                self.altitude = 0.0
+                self.satellites = 0
+                self.speed = 0.0
         else:
-            # Normal circular patrol flight pattern.
-            #
-            # Altitude and speed *drift* rather than being re-drawn each tick.
-            # Re-randomising altitude across a 50 m band every 1.5 s implies a
-            # 33 m/s climb rate, which is beyond what a multirotor can do --
-            # the kinematic guard would (correctly) flag this "nominal" flight
-            # as anomalous. A simulator has to respect the same physics the
-            # detector checks, or the demo is a stream of false alarms.
             angle = (self.sequence * 0.05) % (2 * math.pi)
             step_deg = 0.0002
             self.lat += step_deg * math.cos(angle)
             self.lng += step_deg * math.sin(angle)
 
-            # Report the speed the aircraft is actually flying, plus a little
-            # sensor noise. On a healthy aircraft GNSS-derived speed and
-            # airframe-reported speed agree; the whole spoofing signature is
-            # that they stop agreeing, so the nominal case has to show them
-            # agreeing or the contrast means nothing.
-            true_ground_speed = (step_deg * DEG_LAT_METERS) / TICK_SECONDS
+            true_ground_speed = (step_deg * DEG_LAT_METERS) / self.interval
             self.speed = max(0.0, true_ground_speed + random.uniform(-1.0, 1.0))
-            self.altitude = _clamp(self.altitude + random.uniform(-3.0, 3.0), 120.0, 220.0)
+            if self.altitude < self.nominal_altitude - 5.0:
+                self.altitude = min(self.nominal_altitude, self.altitude + 15.0)
+            else:
+                self.altitude = _clamp(self.altitude + random.uniform(-3.0, 3.0), 120.0, 220.0)
             self.heading = (self.heading + random.uniform(-5, 5)) % 360
             self.satellites = random.randint(10, 15)
 
-    def send_telemetry(self):
+    def send_telemetry(
+        self,
+        ingest_url: str,
+        headers: dict[str, str],
+        verify: bool | str,
+        cert: tuple[str, str] | None,
+    ) -> None:
         self.update_position()
         packet = {
             "drone_id": self.drone_id,
@@ -193,9 +200,16 @@ class DroneSimulator:
         }
 
         try:
-            resp = requests.post(API_URL, json=packet, headers=HEADERS, timeout=3)
+            resp = requests.post(
+                ingest_url,
+                json=packet,
+                headers=headers,
+                timeout=3,
+                verify=verify,
+                cert=cert,
+            )
             if resp.status_code == 200:
-                state = "⚔️  UNDER ATTACK" if self.under_attack else "🟢 NOMINAL"
+                state = "[ATTACK]" if self.under_attack else "[NOMINAL]"
                 print(
                     f"{state} {self.drone_id} -> "
                     f"Lat: {packet['latitude']}, Lng: {packet['longitude']}, "
@@ -203,60 +217,94 @@ class DroneSimulator:
                     f"Sats: {packet['satellites']}"
                 )
             elif resp.status_code == 401:
-                print(f"🔒 [401] {self.drone_id} -> token rejected or expired.")
+                print(f"[401] {self.drone_id} -> token rejected or expired.")
             elif resp.status_code == 403:
-                print(f"🔒 [403] {self.drone_id} -> DRONE_API_KEY does not match the backend.")
+                print(f"[403] {self.drone_id} -> DRONE_API_KEY or mTLS cert rejected.")
             else:
-                print(f"⚠️ [HTTP {resp.status_code}] {self.drone_id} -> {resp.text}")
-        except Exception as e:
-            print(f"❌ [CONNECT ERROR] {self.drone_id} -> {e}")
+                print(f"[HTTP {resp.status_code}] {self.drone_id} -> {resp.text}")
+        except requests.RequestException as exc:
+            print(f"[CONNECT ERROR] {self.drone_id} -> {exc}")
 
 
-def run_drone_loop(drone: DroneSimulator):
-    while True:
-        drone.send_telemetry()
-        time.sleep(TICK_SECONDS)
+def run_drone_loop(
+    drone: DroneSimulator,
+    ingest_url: str,
+    headers: dict[str, str],
+    verify: bool | str,
+    cert: tuple[str, str] | None,
+    stop_event: threading.Event,
+) -> None:
+    while not stop_event.is_set():
+        drone.send_telemetry(ingest_url, headers, verify, cert)
+        stop_event.wait(drone.interval)
 
 
-def main():
-    global HEADERS
+def main(argv: list[str] | None = None) -> None:
+    args = parse_args(argv)
+    if args.drones < 1:
+        sys.exit("--drones must be at least 1.")
+    if args.interval <= 0:
+        sys.exit("--interval must be greater than 0.")
+
+    verify, cert = _tls_options(args)
+    username = os.environ.get("SWARMGUARD_USER", "admin")
+    password = os.environ.get("SWARMGUARD_PASSWORD")
+    api_key = _device_key()
 
     print("==========================================================")
-    print("🛸 SWARMGUARD-AI: MULTI-DRONE SWARM ATTACK SIMULATION 🛸")
+    print("SWARMGUARD-AI: MULTI-DRONE SWARM ATTACK SIMULATION")
     print("==========================================================")
 
-    HEADERS = authenticate()
+    headers = authenticate(args.url, username, password, api_key, verify)
+    ingest_url = f"{args.url.rstrip('/')}/telemetry/ingest"
 
-    print("Configuring 12 Autonomous Swarm Drones...")
+    print(f"Configuring {args.drones} autonomous swarm drones -> {ingest_url}")
+    drones = [
+        DroneSimulator(
+            f"DRONE-ALPHA-{i:02d}",
+            random.uniform(-0.02, 0.02),
+            random.uniform(-0.02, 0.02),
+            args.interval,
+        )
+        for i in range(1, args.drones + 1)
+    ]
 
-    drones = []
-    for i in range(1, 13):
-        drone_id = f"DRONE-ALPHA-{i:02d}"
-        offset_x = random.uniform(-0.02, 0.02)
-        offset_y = random.uniform(-0.02, 0.02)
-        drones.append(DroneSimulator(drone_id, offset_x, offset_y))
+    stop_event = threading.Event()
+    executor = ThreadPoolExecutor(max_workers=max(1, args.drones + 2))
+    try:
+        for drone in drones:
+            executor.submit(run_drone_loop, drone, ingest_url, headers, verify, cert, stop_event)
 
-    # Launch drone telemetry threads
-    executor = ThreadPoolExecutor(max_workers=15)
-    for drone in drones:
-        executor.submit(run_drone_loop, drone)
+        if stop_event.wait(args.delay):
+            return
 
-    # Attack Controller Loop
-    time.sleep(5)
-    print("\n⚔️ ATTACK CONTROLLER ACTIVATED: Will trigger random cyber-attacks every 20s...\n")
-    while True:
-        time.sleep(20)
-        victim = random.choice(drones)
-        attack = random.choice(["GPS_SPOOFING", "SIGNAL_JAMMING"])
-        print(f"\n💥 [CYBER ATTACK LAUNCHED] -> Injecting {attack} into {victim.drone_id}!\n")
-        victim.under_attack = True
-        victim.attack_type = attack
+        print(f"\nAttack controller active (mode={args.attack}, every {args.attack_every}s).\n")
+        while not stop_event.is_set():
+            victim = random.choice(drones)
+            attack = (
+                random.choice(["GPS_SPOOFING", "SIGNAL_JAMMING"])
+                if args.attack == "random"
+                else args.attack
+            )
+            print(f"\n[ATTACK LAUNCHED] Injecting {attack} into {victim.drone_id}\n")
+            victim.under_attack = True
+            victim.attack_type = attack
 
-        # Attack lasts for 10 seconds before recovering
-        time.sleep(10)
-        print(f"\n🛡️ [COUNTERMEASURE SUCCESSFUL] -> {victim.drone_id} recovered to safe mode.\n")
-        victim.under_attack = False
-        victim.attack_type = None
+            if stop_event.wait(args.duration):
+                break
+            print(f"\n[RECOVERED] {victim.drone_id} returning to nominal patrol.\n")
+            victim.under_attack = False
+            victim.attack_type = None
+
+            if args.once:
+                break
+            if stop_event.wait(args.attack_every):
+                break
+    except KeyboardInterrupt:
+        print("\nStopping simulator...")
+    finally:
+        stop_event.set()
+        executor.shutdown(wait=True, cancel_futures=True)
 
 
 if __name__ == "__main__":

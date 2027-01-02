@@ -208,6 +208,7 @@ export interface UserInfo {
   email: string | null;
   role: string;
   organization_id?: number | null;
+  is_active?: boolean;
   created_at: string;
 }
 
@@ -562,6 +563,16 @@ export const api = {
     email?: string;
     role?: string;
   }): Promise<UserInfo> => request("/users/", jsonBody("POST", payload)),
+
+  /** PATCH /users/{id} — requires user.manage. Revokes sessions on role/status change. */
+  updateUser: (
+    userId: number,
+    payload: { role?: string; is_active?: boolean },
+  ): Promise<UserInfo> => request(`/users/${userId}`, jsonBody("PATCH", payload)),
+
+  /** DELETE /users/{id} — requires user.manage. */
+  deleteUser: (userId: number): Promise<void> =>
+    request(`/users/${userId}`, { method: "DELETE" }),
 
   /* --- settings -------------------------------------------------------- */
 
