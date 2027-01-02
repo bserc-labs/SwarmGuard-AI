@@ -38,6 +38,12 @@ def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(
     if payload is None:
         raise credentials_exception
 
+    # Purpose-scoped tokens (such as single-use ws_ticket JWTs) are signed with
+    # the same key so their dedicated consumer can verify them, and must never
+    # authenticate an HTTP request as a session bearer token.
+    if payload.get("typ") is not None:
+        raise credentials_exception
+
     username = payload.get("sub")
     if username is None:
         raise credentials_exception

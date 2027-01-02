@@ -10,6 +10,8 @@ class RecommendationService:
             "POWER_ANOMALY": "Land safely. Rapid discharge may indicate physical payload interference.",
             "FLIGHT_INSTABILITY": "Return to Base. Check for adverse wind or autopilot malfunction.",
             "CONTROL_ANOMALY": "Review command history for unauthorised mode changes.",
+            "GEOFENCE_BREACH": "Verify aircraft position and airspace clearance. Issue return-to-home or safe-mode hold if the breach is unintended.",
+            "SIGNAL_LOSS_JAMMING": "Switch to failsafe. Verify last known position and assess for RF jamming or link loss before re-tasking.",
         }
 
         # Legacy prose labels, retained so incidents written before the short

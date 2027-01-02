@@ -61,15 +61,20 @@ class ConnectionManager:
 
         async with self._lock:
             self._connections[organization_id].add(websocket)
-            first_for_org = organization_id not in self._listeners
             WS_CONNECTIONS.set(sum(len(c) for c in self._connections.values()))
 
         await self._ensure_broadcaster()
 
-        if first_for_org and self._connected:
-            self._listeners[organization_id] = asyncio.create_task(
-                self._subscribe(organization_id)
-            )
+        async with self._lock:
+            existing = self._listeners.get(organization_id)
+            if (
+                self._connected
+                and organization_id in self._connections
+                and (existing is None or existing.done())
+            ):
+                self._listeners[organization_id] = asyncio.create_task(
+                    self._subscribe(organization_id)
+                )
 
         logger.info(
             f"WebSocket connected (org={organization_id}, "

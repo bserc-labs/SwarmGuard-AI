@@ -48,18 +48,22 @@ def issue(*, username: str, organization_id: int, token_version: int, session_ex
     )
 
 
-# Fallback when Redis is not configured: one process, one set. It is not shared
-# across workers, which is exactly why Redis is preferred.
-_spent_here: set[str] = set()
+# Fallback when Redis is not configured: one process, one expiry map. It is not
+# shared across workers, which is exactly why Redis is preferred.
+_spent_here: dict[str, float] = {}
 
 
 def _claim(jti: str) -> bool:
     """Mark a ticket spent. False if it was already."""
     store = redis_client()
     if store is None:
+        now = datetime.now(UTC).timestamp()
+        expired = [key for key, expires_at in _spent_here.items() if expires_at <= now]
+        for key in expired:
+            _spent_here.pop(key, None)
         if jti in _spent_here:
             return False
-        _spent_here.add(jti)
+        _spent_here[jti] = now + TICKET_LIFETIME.total_seconds() + 5
         return True
     # SET NX with the ticket's own lifetime: after it expires the key is no
     # longer needed, because the ticket itself will not verify.

@@ -28,7 +28,7 @@ def _detection(drone: models.Drone, silent_for: float) -> dict[str, Any]:
         "drone_id": drone.drone_id,
         "prediction": {
             "is_anomaly": True,
-            "anomaly_score": 0.95,
+            "anomaly_score": 90.0,
             "threat_score": 90.0,
             "threat_level": "CRITICAL",
             "severity": "CRITICAL",
