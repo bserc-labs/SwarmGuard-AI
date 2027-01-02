@@ -1,5 +1,5 @@
 # Stage 1: Build the React application
-FROM node:20-alpine AS build
+FROM node:22-alpine AS build
 
 WORKDIR /app
 
@@ -65,7 +65,7 @@ USER nginxuser
 # Binding 80 and 443 as non-root works because Docker sets
 # net.ipv4.ip_unprivileged_port_start=0 by default. On a host that overrides
 # that, publish high ports and map them instead.
-EXPOSE 80 443
+EXPOSE 80 443 8443
 
 # /healthz is answered on port 80 without a redirect. Probing / would now get a
 # 301 to https, and following it means trusting a possibly self-signed

@@ -12,6 +12,12 @@ deployment discover the difference at run time.
 
 ```mermaid
 erDiagram
+    Organization {
+        int id PK
+        string name
+        string slug UK
+    }
+
     User {
         int id PK
         int organization_id FK
@@ -40,6 +46,7 @@ erDiagram
 
     TelemetryLog {
         int id PK
+        int organization_id FK
         string drone_id FK
         float latitude
         float longitude
@@ -53,6 +60,7 @@ erDiagram
 
     Incident {
         int id PK
+        int organization_id FK
         string drone_id FK
         string attack_type
         float anomaly_score
@@ -67,7 +75,8 @@ erDiagram
 
     Drone {
         int id PK
-        string drone_id UK
+        int organization_id FK
+        string drone_id
         string status
         datetime last_seen
         string last_command
@@ -75,6 +84,7 @@ erDiagram
 
     DroneCommand {
         int id PK
+        int organization_id FK
         string drone_id FK
         string command_type
         string reason
@@ -85,6 +95,7 @@ erDiagram
 
     AuditLog {
         int id PK
+        int organization_id FK
         string username FK
         string action
         string target
@@ -95,7 +106,8 @@ erDiagram
 
     GeofenceZone {
         int id PK
-        string name UK
+        int organization_id FK
+        string name
         string zone_type
         json coordinates
         string severity
@@ -105,6 +117,7 @@ erDiagram
 
     SystemSettings {
         int id PK
+        int organization_id UK
         float critical_threshold
         float high_threshold
         string refresh_rate
@@ -121,9 +134,11 @@ erDiagram
     User ||--o{ AuditLog : "creates"
 ```
 
-Every table above except `system_settings` carries an `organization_id`: it is
-the tenancy boundary, and `tests/test_route_tenancy.py` refuses to let a route
-read one of these tables without scoping by it.
+Every tenant table above carries `organization_id` (`NOT NULL`, except
+`audit_logs.organization_id`, which may be `NULL` for unknown-username failed
+logins). `drones.drone_id`, `geofence_zones.name`, and `system_settings` are
+scoped per organization via composite/unique constraints.
+`tests/test_route_tenancy.py` enforces scoping on every route.
 
 ---
 
@@ -142,8 +157,9 @@ configured for.
 |:---|:---|:---:|:---|
 | `telemetry_logs` | `created_at` | B-Tree | Optimizes historical time-window queries for DVR playback |
 | `telemetry_logs` | `drone_id` | B-Tree | Fast lookup for specific drone telemetry histories |
+| `telemetry_logs` | `(organization_id, drone_id, created_at)` | Composite B-Tree | Supports `LATERAL` lookup for `/telemetry/latest` and stale-telemetry checks |
 | `incidents` | `created_at` | B-Tree | Fast sorting for recent incident feeds |
 | `incidents` | `severity` | B-Tree | High-speed filtering by `CRITICAL` / `HIGH` severity |
 | `incidents` | `status` | B-Tree | High-speed filtering by `OPEN` / `RESOLVED` status |
-| `drones` | `drone_id` | Unique B-Tree | Instant drone registration and lookup |
+| `drones` | `(organization_id, drone_id)` | Unique B-Tree | Per-organization drone identity |
 | `users` | `username`, `email` | Unique B-Tree | Fast authentication lookups |

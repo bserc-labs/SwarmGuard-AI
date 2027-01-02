@@ -1,155 +1,135 @@
 # SwarmGuard AI — System Architecture
 
-**Document Version:** 2.0  
-**Classification:** Defense-Tech C2 Architecture Specification  
-**Status:** Approved
+This document reflects what actually runs on `main`. Components that are
+prototype scaffolds or superseded designs live under `backend/experimental/` and
+are **not** imported by the live application.
 
 ---
 
-## Executive Overview
+## Live vs. Experimental Components
 
-SwarmGuard AI is a real-time Counter-UAS (Unmanned Aerial System) Command &
-Control (C2) platform. It ingests MAVLink telemetry, detects GPS spoofing and
-jamming, raises explainable incidents to an operator dashboard, and provides a
-kill-chain response framework.
-
-**What is real, and what is scaffold** — stated up front because this document
-previously implied capabilities the code does not have:
-
-| Component | Status |
-|---|---|
-| MAVLink / REST telemetry ingest | **Real** |
-| Kinematic guard (deterministic physics detection) | **Real**, live |
-| 3D Kalman trajectory filter | **Real** — operates on ingested position |
-| Multi-tenant isolation, RBAC, audit log | **Real** |
-| Incident lifecycle, WebSocket feed, dashboard | **Real** |
-| ML anomaly model (RandomForest on real PX4 flights) | **Trained, disabled** — LOFO F1 0.086, see README |
-| 3D AESA Radar, RF Spectrum Analyzer, Optical AI (YOLO), Acoustic Array | **Scaffold only — no hardware connected** |
-
-The sensor-fusion engine (`services/sensor_fusion.py`) implements the fusion
-and weighting layer and accepts real measurements if a caller supplies them,
-but `TelemetryPacket` carries no sensor fields, so on the live path radar
-cross-section, RF signal strength, optical class, and acoustic frequency are
-all *derived from the telemetry packet by formula*. A fused confidence score
-built that way restates the packet; it does not corroborate it. Treat it as an
-integration point awaiting hardware.
+| Component | Status | Location |
+|---|---|---|
+| REST telemetry ingest (`/api/telemetry/ingest`) | **Live** | `backend/routers/telemetry.py` |
+| Stale-telemetry gate (`503` + `Retry-After`) | **Live** (default on) | `backend/services/ingest_staleness.py` |
+| MAVLink receiver (scores through detection) | **Live** (default off) | `backend/services/mavlink_receiver.py` |
+| Tier 1 kinematic guard (deterministic physics) | **Live** (default on) | `backend/services/kinematic_guard.py` |
+| Tier 1b geofence engine (polygon & circle) | **Live** (runs when Tier 1 is quiet) | `backend/services/geofence_service.py` |
+| Heartbeat silence monitor (`SIGNAL_LOSS_JAMMING`) | **Live** (supervised loop) | `backend/services/heartbeat_service.py` |
+| Tier 2 ML model (RandomForest v2 + TreeSHAP) | **Trained, disabled by default** (`AI_INCIDENTS_ENABLED=false`) | `backend/services/ai_service.py`, `explanation_service.py` |
+| Incident engine (suppression, escalation, advisory lock) | **Live** | `backend/services/incident_engine.py` |
+| Multi-tenant isolation, 5-role RBAC, append-only audit log | **Live** | `backend/middleware/`, `services/audit_service.py` |
+| Single-use WebSocket tickets (`POST /auth/ws-ticket`) | **Live** | `backend/services/ws_tickets.py`, `routers/websocket.py` |
+| Per-device credentials & nginx mTLS (`:8443`) | **Live** (`DEVICE_MTLS_REQUIRED=false` until fleet certs exist) | `backend/services/device_credentials.py`, `device_certificates.py` |
+| Sensor fusion, Kalman filter, kill-chain, threat strategy, swarm heuristic | **Experimental / not live** | `backend/experimental/` |
 
 ---
 
-## 1. High-Level Data Flow Diagram
+## Architecture Diagram and Trust Boundaries
 
 ```mermaid
-graph TD
-    A[🛸 Drone Telemetry Source] -->|JSON Stream every 1.5s| B[FastAPI /telemetry/ingest]
-    B -->|Operator JWT + Device API Key| C{Authenticated?}
-    C -->|No| D[🔴 401 / 403]
-    C -->|Yes| E[Persist to TimescaleDB, commit]
-    E --> E2[Background: detection_pipeline]
-    E2 --> T1[Tier 1: Kinematic Guard - deterministic physics]
-    T1 -->|Violation| K[Incident + violation records]
-    T1 -->|Clean| T2{AI_INCIDENTS_ENABLED?}
-    T2 -->|false - default| J[🟢 Green / Safe Status]
-    T2 -->|true| G[StandardScaler Normalization]
-    G --> H[RandomForest v2 - LOFO F1 0.086, off by default]
-    H -->|Anomaly| K2[TreeSHAP XAI Feature Explainer]
-    H -->|Normal Flight| J
-    K2 --> K
-    K --> L[Piecewise/Sigmoid Threat Score Engine]
-    L --> M[Geofence Perimeter Engine]
-    M --> N[Autonomous Kill-Chain Engine]
-    N -->|Inside Restricted Zone + Critical| O[☠️ Auto HARD_KILL / RTH]
-    N --> P[Immutable Audit Trail Logging]
-    O --> Q[WebSocket Broadcast to Clients]
-    P --> Q
-    Q --> R[React 19 Glassmorphic C2 Dashboard]
+flowchart LR
+    subgraph External["Trust boundary: external"]
+        UI["React 19 Operations Console"]
+        HTTP_DRONE["Drone HTTP Client"]
+        MAV_SRC["MAVLink Source (optional)"]
+    end
+
+    subgraph Gateway["Trust boundary: API & Gateway Layer"]
+        NGINX_443["Nginx TLS 1.2/1.3 (:443)"]
+        NGINX_8443["Nginx mTLS (:8443, device CA + CRL)"]
+    end
+
+    subgraph App["Trust boundary: FastAPI Backend (uvicorn workers)"]
+        ADMIT["Admission Control & slowapi Limiter"]
+        AUTH["JWT Auth (5-role RBAC + ws-ticket)"]
+        INGEST["Ingest + Device Auth + Stale 503 Gate"]
+        MAV["MAVLink Receiver"]
+        GUARD["Tier 1: Kinematic Guard"]
+        GEO["Tier 1b: Geofence Engine"]
+        ML["Tier 2: ML v2 + TreeSHAP (disabled by default)"]
+        ENGINE["Incident Engine (advisory lock + suppression)"]
+        LOOPS["Supervised Loops: heartbeat, telemetry & audit retention"]
+        WS["WebSocket Fan-Out (per-org)"]
+    end
+
+    subgraph Data["Trust boundary: Data & Storage Layer"]
+        PG[("PostgreSQL 16 + TimescaleDB")]
+        REDIS[("Redis (pub/sub, tickets, limiter, leader claims)")]
+    end
+
+    subgraph Obs["Observability (optional profile)"]
+        PROM["Prometheus + Alert Rules"]
+    end
+
+    UI <-->|HTTPS /api & WSS /ws?ticket=...| NGINX_443
+    HTTP_DRONE -->|HTTPS + JWT + Device Key| NGINX_443
+    HTTP_DRONE -->|mTLS + JWT + Device Key| NGINX_8443
+    NGINX_443 --> ADMIT
+    NGINX_8443 -->|/api/telemetry/ingest only| ADMIT
+    ADMIT --> AUTH
+    AUTH --> INGEST
+    AUTH --> WS
+    MAV_SRC -.->|UDP/TCP (MAVLINK_ENABLED=true)| MAV
+    INGEST --> PG
+    MAV --> PG
+    INGEST -->|post-commit| GUARD
+    MAV -->|post-commit| GUARD
+    GUARD -->|clean| GEO
+    GEO -.->|if AI_INCIDENTS_ENABLED=true| ML
+    GUARD -->|violation| ENGINE
+    GEO -->|breach| ENGINE
+    ML -.->|anomaly| ENGINE
+    LOOPS --> ENGINE
+    LOOPS --> PG
+    ENGINE --> PG
+    ENGINE --> WS
+    WS <--> REDIS
+    LOOPS <--> REDIS
+    ADMIT <--> REDIS
+    PROM -->|GET /metrics| App
 ```
+
+### Updating this diagram
+
+Update the Mermaid source in this file (`docs/ARCHITECTURE.md`) in the same pull
+request whenever a service, port, background loop, trust boundary, or data flow
+changes. Keep node labels consistent with the component table above, confirm the
+diagram renders cleanly on GitHub before merging, and never include secrets,
+private hostnames, or internal environment addresses.
 
 ---
 
-## 2. Component Architecture
+## Core Processing Flow
 
-```mermaid
-graph LR
-    subgraph Client Layer
-        UI[React 19 SPA]
-        MAP[React-Leaflet Radar]
-        CHARTS[Recharts + TreeSHAP]
-        DVR[DVR Timeline Scrubber]
-    end
-
-    subgraph API & Gateway Layer
-        NGINX[Nginx Reverse Proxy & OWASP Headers]
-        LIMITER[slowapi Rate Limiter]
-        AUTH[JWT + 4-Tier RBAC]
-    end
-
-    subgraph Intelligence & Processing Layer
-        FASTAPI[FastAPI Service]
-        KALMAN[3D Kalman Filter]
-        FUSION[Multi-Sensor Fusion Engine]
-        ML[Trained ML .joblib Models]
-        SHAP[TreeSHAP Explainer]
-        GEOFENCE[Ray-Casting Geofence Engine]
-        KILLCHAIN[Autonomous Kill-Chain Rules Engine]
-    end
-
-    subgraph Data & Storage Layer
-        DB[(PostgreSQL / SQLite)]
-        REDIS[(Redis Pub/Sub)]
-    end
-
-    UI <--> NGINX
-    NGINX --> LIMITER
-    LIMITER --> AUTH
-    AUTH --> FASTAPI
-    FASTAPI --> KALMAN
-    FASTAPI --> FUSION
-    FASTAPI --> ML
-    FASTAPI --> SHAP
-    FASTAPI --> GEOFENCE
-    FASTAPI --> KILLCHAIN
-    FASTAPI --> DB
-    FASTAPI <--> REDIS
-```
-
----
-
-## 3. Core Processing Pipeline
-
-### 3.1 Telemetry Ingestion & Filtering
-1. **Device Authentication:** Incoming packets are validated via `x-drone-api-key` headers against configured defense secrets.
-2. **Pydantic Validation:** Coordinates (`latitude`: -90° to 90°, `longitude`: -180° to 180°), altitude ($0 - 50,000$m), speed ($0 - 500$m/s), and battery ($0 - 100\%$) are strictly bounded.
-
-### 3.2 3D Kalman State Estimation
-- State Vector: $X = [\text{lat}, \text{lon}, \text{alt}, v_{\text{lat}}, v_{\text{lon}}, v_{\text{alt}}]^T$
-- Constant velocity motion model detects sudden spatial position jumps ($> 150$m deviation) or uncommanded altitude crashes.
-
-### 3.3 Detection
-
-**Tier 1 — kinematic guard (`services/kinematic_guard.py`). This is what runs.**
-Deterministic physical-plausibility checks: GNSS-implied ground speed against
-the airframe envelope, GNSS speed against airframe-reported speed, climb rate,
-and satellite-count collapse. No training data, no false positives on
-physically valid flight, and every alert carries observed value, threshold, and
-exceedance factor.
-
-**Tier 2 — ML anomaly model. Trained but disabled** (`AI_INCIDENTS_ENABLED=false`).
-
-- **RandomForestClassifier (v2):** binary GPS Spoofing vs Normal, trained on
-  real PX4 ULog flights. Under leave-one-flight-out validation it scores
-  **F1 0.086 with a 0.862 false-positive rate** — it does not generalize across
-  flights, so it does not raise incidents. Full analysis in the root README.
-- **IsolationForest (v1):** legacy, trained on synthetic data. Retained only so
-  `MODEL_VERSION=v1` remains loadable.
-
-### 3.4 TreeSHAP Explainability
-- Calculates the mathematical contribution of each telemetry feature to the
-  model's score, answering *why* a drone was flagged. Applies to Tier 2 only;
-  Tier 1 explains itself through its violation records, which carry the
-  arithmetic rather than an attribution.
-- Attributions are labelled from the loaded model's own feature list, so a
-  retrained model cannot mislabel them against a stale hardcoded list.
-
-### 3.5 Autonomous Kill-Chain Response
-- Evaluates threat severity, geofence breaches, and signal loss ($> 30$ seconds).
-- Executes autonomous mitigation (`HARD_KILL`, `RETURN_TO_HOME`, `EMERGENCY_LAND`, `SWITCH_SAFE_MODE`) and logs actions to an immutable `AuditLog` table.
+1. **Ingress & Authentication**
+   - Browser traffic enters via nginx `:443` (TLS 1.2/1.3, HSTS, strict CSP) and
+     uses single-use 30-second tickets from `POST /auth/ws-ticket` to open
+     `/ws/telemetry`.
+   - HTTP telemetry enters via `:443` or mTLS `:8443` (enforcing client certs
+     against the device CA and CRL), passes admission control, rate limiting
+     (per device credential, or per address for the shared fleet key), JWT +
+     device-key verification, and the stale-telemetry `503` check.
+   - `MAVLink` ingest is disabled by default (`MAVLINK_ENABLED=false`) and
+     requires `MAVLINK_ORGANIZATION_ID`.
+2. **Detection (post-commit, off request path)**
+   - **Tier 1 (`kinematic_guard.py`)**: deterministic checks on device sample
+     clock (`sample_time_ms` / `time_boot_ms`) for implied ground speed,
+     GNSS/airframe speed mismatch, climb rate, and satellite-count collapse.
+   - **Tier 1b (`geofence_service.py`)**: runs only when Tier 1 is quiet, so
+     spoofed coordinates do not generate duplicate airspace-breach incidents.
+   - **Tier 2 (`ai_service.py`)**: disabled by default (`AI_INCIDENTS_ENABLED=false`)
+     because RandomForest v2 scores **LOFO F1 0.086 / FPR 0.862** on 9 PX4
+     flights (`backend/models_ml/v2/evaluation.json`).
+3. **Incident Lifecycle & Delivery**
+   - Every detector (including `heartbeat_service.py`) funnels through
+     `incident_engine.record_detection()`, which serializes writes per
+     `(organization_id, drone_id)` via `pg_advisory_xact_lock`, applies the 60s
+     suppression window, escalates severity without downgrading, and persists
+     structured evidence plus `recommended_action`.
+   - Events fan out on per-organization Redis channels (`swarmguard.org.<id>`).
+4. **Operational Guarantees**
+   - PostgreSQL 16 + TimescaleDB (SQLite is refused at startup), 3-day native
+     telemetry retention on 1-day chunks, append-only `audit_logs` enforced by a
+     DB trigger, daily audit retention, 6-hourly backups, and `/ready` probing
+     Postgres, Redis, and the three supervised background loops.
